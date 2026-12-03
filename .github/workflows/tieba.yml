@@ -5,8 +5,8 @@ on:
     branches: [main]
   gollum:
   schedule:
-    # 北京时间每天 06:17，避开整点拥堵降低延迟概率
-    - cron: '17 6 * * *'
+    # 北京时间每天 05:17
+    - cron: '17 5 * * *'
       timezone: 'Asia/Shanghai'
   workflow_dispatch:
 
