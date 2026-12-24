@@ -3,38 +3,42 @@ package top.srcrs.util;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 
 /**
- * 对字符串进行加密
+ * 字符串加密工具类
+ *
  * @author srcrs
- * @Time 2020-10-31
+ * @since 2020-10-31
  */
-public class Encryption {
-    /** 获取日志记录器对象 */
+public final class Encryption {
+
     private static final Logger LOGGER = LoggerFactory.getLogger(Encryption.class);
 
-    /**
-     * 对字符串进行 MD5加密
-     * @param str 传入一个字符串
-     * @return String 加密后的字符串
-     * @author srcrs
-     * @Time 2020-10-31
-     */
-    public static String enCodeMd5(String str){
-        try{
-            // 生成一个MD5加密计算摘要
-            MessageDigest md = MessageDigest.getInstance("MD5");
-            // 计算md5函数
-            md.update(str.getBytes("UTF-8"));
-            // digest()最后确定返回md5 hash值，返回值为8位字符串。因为md5 hash值是16位的hex值，实际上就是8位的字符
-            // BigInteger函数则将8位的字符串转换成16位hex值，用字符串来表示；得到字符串形式的hash值
-            //一个byte是八位二进制，也就是2位十六进制字符（2的8次方等于16的2次方）
+    private Encryption() {
+        throw new AssertionError("工具类不允许实例化");
+    }
 
-            return new BigInteger(1, md.digest()).toString(16);
-        } catch (Exception e){
-            LOGGER.error("字符串进行MD5加密错误 -- " + e);
+    /**
+     * 对字符串进行 MD5 加密，返回固定 32 位小写十六进制字符串
+     *
+     * @param str 原始字符串
+     * @return 32 位 MD5 十六进制字符串；加密失败返回空串
+     */
+    public static String enCodeMd5(String str) {
+        if (str == null) {
+            return "";
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("MD5");
+            byte[] digest = md.digest(str.getBytes(StandardCharsets.UTF_8));
+            // JDK 17+ 推荐 HexFormat，可自动补全前导 0
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            LOGGER.error("MD5 算法不可用", e);
             return "";
         }
     }
