@@ -1,103 +1,106 @@
 package top.srcrs.util;
 
-import com.alibaba.fastjson.JSONObject;
-import org.apache.http.*;
-import org.apache.http.client.HttpClient;
-import org.apache.http.client.config.CookieSpecs;
-import org.apache.http.client.config.RequestConfig;
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.entity.StringEntity;
-import org.apache.http.impl.client.HttpClients;
-import org.apache.http.util.EntityUtils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import top.srcrs.domain.Cookie;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 
 /**
- * 封装的网络请求请求工具类
+ * 字符串摘要（哈希）工具类。
+ * <p>
+ * 提供 MD5 / SHA-256 摘要计算，统一返回<strong>固定长度小写十六进制字符串</strong>。
+ * <p>
+ * 注意：MD5 已不再安全，密码存储、数字签名等安全敏感场景请使用
+ * {@link #sha256Hex(String)} 或更强的算法（SHA-512 / BLAKE2 等）。
+ *
  * @author srcrs
- * @Time 2020-10-31
+ * @since 2020-10-31
  */
-public class Request {
-    /** 获取日志记录器对象 */
-    private static final Logger LOGGER = LoggerFactory.getLogger(Request.class);
-    /** 获取Cookie对象 */
-    private static Cookie cookie = Cookie.getInstance();
-    private Request(){};
+public final class Encryption {
+
+    /** 十六进制格式化器（无状态，线程安全，静态复用即可） */
+    private static final HexFormat HEX = HexFormat.of();
 
     /**
-     * 发送get请求
-     * @param url 请求的地址，包括参数
-     * @return JSONObject
-     * @author srcrs
-     * @Time 2020-10-31
+     * 每个线程缓存一个 MessageDigest 实例，避免每次 getInstance 查表与反射开销。
+     * MessageDigest 非线程安全，故用 ThreadLocal 隔离。
      */
-    public static JSONObject get(String url){
-        RequestConfig defaultConfig = RequestConfig.custom().setCookieSpec(CookieSpecs.STANDARD).build();
-        HttpClient client = HttpClients.custom().setDefaultRequestConfig(defaultConfig).build();
+    private static final ThreadLocal<MessageDigest> MD5_DIGEST =
+            ThreadLocal.withInitial(() -> createDigest("MD5"));
 
-        HttpGet httpGet = new HttpGet(url);
-        httpGet.addHeader("connection","keep-alive");
-        httpGet.addHeader("Content-Type","application/x-www-form-urlencoded");
-        httpGet.addHeader("charset","UTF-8");
-        httpGet.addHeader("User-Agent","Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/39.0.2171.71 Safari/537.36");
-        httpGet.addHeader("Cookie",cookie.getCookie());
-        HttpResponse resp = null;
-        String respContent = null;
-        try{
-            resp = client.execute(httpGet);
-            HttpEntity entity=null;
-            if(resp.getStatusLine().getStatusCode()<400){
-                entity = resp.getEntity();
-            } else{
-                entity = resp.getEntity();
-            }
-            respContent = EntityUtils.toString(entity, "UTF-8");
-        } catch (Exception e){
-            LOGGER.info("get请求错误 -- "+e);
-        } finally {
-            return JSONObject.parseObject(respContent);
-        }
+    private static final ThreadLocal<MessageDigest> SHA256_DIGEST =
+            ThreadLocal.withInitial(() -> createDigest("SHA-256"));
+
+    /** 工具类禁止实例化 */
+    private Encryption() {
+        throw new AssertionError("工具类不允许实例化");
     }
 
     /**
-     * 发送post请求
-     * @param url 请求的地址
-     * @param body 携带的参数
-     * @return JSONObject
-     * @author srcrs
-     * @Time 2020-10-31
+     * 对字符串进行 MD5 加密（兼容旧接口）。
+     *
+     * @param str 原始字符串；为 {@code null} 返回空串
+     * @return 固定 32 位小写十六进制字符串；入参为 {@code null} 时返回空串
+     * @deprecated 命名不符合 Java 规范；MD5 已不安全。
+     *             请使用 {@link #md5Hex(String)} 或 {@link #sha256Hex(String)}
      */
-    public static JSONObject post(String url , String body){
-        StringEntity entityBody = new StringEntity(body,"UTF-8");
-        RequestConfig defaultConfig = RequestConfig.custom().setCookieSpec(CookieSpecs.STANDARD).build();
-        HttpClient client = HttpClients.custom().setDefaultRequestConfig(defaultConfig).build();
-        HttpPost httpPost = new HttpPost(url);
-        httpPost.addHeader("connection","keep-alive");
-        httpPost.addHeader("Host","tieba.baidu.com");
-        httpPost.addHeader("Content-Type","application/x-www-form-urlencoded");
-        httpPost.addHeader("charset","UTF-8");
-        httpPost.addHeader("User-Agent","Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/39.0.2171.71 Safari/537.36");
-        httpPost.addHeader("Cookie",cookie.getCookie());
-        httpPost.setEntity(entityBody);
-        HttpResponse resp = null;
-        String respContent = null;
-        try{
-            resp = client.execute(httpPost);
-            HttpEntity entity=null;
-            if(resp.getStatusLine().getStatusCode()<400){
-                entity = resp.getEntity();
-            } else{
-                entity = resp.getEntity();
-            }
-            respContent = EntityUtils.toString(entity, "UTF-8");
-        } catch (Exception e){
-            LOGGER.info("post请求错误 -- "+e);
+    @Deprecated
+    public static String enCodeMd5(String str) {
+        return md5Hex(str);
+    }
+
+    /**
+     * 对字符串计算 MD5 摘要。
+     *
+     * @param str 原始字符串；为 {@code null} 返回空串
+     * @return 固定 32 位小写十六进制字符串
+     */
+    public static String md5Hex(String str) {
+        return digestHex(MD5_DIGEST, str);
+    }
+
+    /**
+     * 对字符串计算 SHA-256 摘要。
+     *
+     * @param str 原始字符串；为 {@code null} 返回空串
+     * @return 固定 64 位小写十六进制字符串
+     */
+    public static String sha256Hex(String str) {
+        return digestHex(SHA256_DIGEST, str);
+    }
+
+    /* ==================== 内部实现 ==================== */
+
+    /**
+     * 通用摘要计算。
+     *
+     * @param holder 线程私有的 MessageDigest 持有者
+     * @param str    原始字符串
+     * @return 小写十六进制字符串
+     */
+    private static String digestHex(ThreadLocal<MessageDigest> holder, String str) {
+        if (str == null) {
+            return "";
         }
-        finally {
-            return JSONObject.parseObject(respContent);
+        MessageDigest md = holder.get();
+        md.reset(); // 防御性 reset：若上次调用在 update 后抛异常，可避免状态残留
+        byte[] digest = md.digest(str.getBytes(StandardCharsets.UTF_8));
+        return HEX.formatHex(digest);
+    }
+
+    /**
+     * 创建 MessageDigest 实例。
+     *
+     * @param algorithm JCA 标准算法名
+     * @return MessageDigest 实例
+     * @throws ExceptionInInitializerError 当 JVM 不支持该算法时抛出
+     */
+    private static MessageDigest createDigest(String algorithm) {
+        try {
+            return MessageDigest.getInstance(algorithm);
+        } catch (NoSuchAlgorithmException e) {
+            // MD5 / SHA-256 是 JDK 强制支持算法，正常不会触发
+            throw new ExceptionInInitializerError("JVM 不支持算法: " + algorithm);
         }
     }
 }
-
