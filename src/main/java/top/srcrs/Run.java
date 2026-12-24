@@ -4,9 +4,9 @@ import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import org.apache.http.HttpEntity;
 import org.apache.http.HttpResponse;
-import org.apache.http.client.HttpClient;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.entity.StringEntity;
+import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
 import org.slf4j.Logger;
@@ -14,170 +14,192 @@ import org.slf4j.LoggerFactory;
 import top.srcrs.domain.Cookie;
 import top.srcrs.util.Encryption;
 import top.srcrs.util.Request;
-import java.util.*;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
- * 程序运行开始的地方
+ * 程序运行入口：登录 → 拉取关注列表 → 签到 → 推送结果
+ *
  * @author srcrs
- * @Time 2020-10-31
+ * @since 2020-10-31
  */
-public class Run
-{
-    /** 获取日志记录器对象 */
+public class Run {
+
     private static final Logger LOGGER = LoggerFactory.getLogger(Run.class);
 
     /** 获取用户所有关注贴吧 */
-    String LIKE_URL = "https://tieba.baidu.com/mo/q/newmoindex";
-    /** 获取用户的tbs */
-    String TBS_URL = "http://tieba.baidu.com/dc/common/tbs";
+    private static final String LIKE_URL = "https://tieba.baidu.com/mo/q/newmoindex";
+    /** 获取用户的 tbs */
+    private static final String TBS_URL = "http://tieba.baidu.com/dc/common/tbs";
     /** 贴吧签到接口 */
-    String SIGN_URL = "http://c.tieba.baidu.com/c/c/forum/sign";
+    private static final String SIGN_URL = "http://c.tieba.baidu.com/c/c/forum/sign";
 
-    /** 存储用户所关注的贴吧 */
-    private List<String> follow = new ArrayList<>();
-    /** 签到成功的贴吧列表 */
-    private static List<String>  success = new ArrayList<>();
-    /** 用户的tbs */
+    /** 最大签到轮数 */
+    private static final int MAX_ROUNDS = 5;
+    /** 两轮之间等待分钟数（防止风控） */
+    private static final int ROUND_INTERVAL_MINUTES = 5;
+
+    /** 用户关注的贴吧总数 */
+    private int followNum;
+    /** 待签到的贴吧（forum_name 已做 + -> %2B 转义） */
+    private final List<String> follow = new ArrayList<>();
+    /** 已签到的贴吧 */
+    private final List<String> success = new ArrayList<>();
+    /** 用户的 tbs */
     private String tbs = "";
-    /** 用户所关注的贴吧数量 */
-    private static Integer followNum = 201;
-    public static void main( String[] args ){
-        Cookie cookie = Cookie.getInstance();
-        // 存入Cookie，以备使用
-        if(args.length==0){
-            LOGGER.warn("请在Secrets中填写BDUSS");
+
+    public static void main(String[] args) {
+        if (args.length == 0 || args[0].trim().isEmpty()) {
+            LOGGER.error("请在 Secrets 中填写 BDUSS");
+            return;
         }
-        cookie.setBDUSS(args[0]);
+        Cookie.getInstance().setBDUSS(args[0]);
+
         Run run = new Run();
         run.getTbs();
+        if (run.tbs.isEmpty()) {
+            LOGGER.error("tbs 获取失败，终止签到");
+            return;
+        }
         run.getFollow();
         run.runSign();
-        LOGGER.info("共 {} 个贴吧 - 成功: {} - 失败: {}",followNum,success.size(),followNum-success.size());
-        if(args.length == 2){
+        LOGGER.info("共 {} 个贴吧 - 成功: {} - 失败: {}",
+                run.followNum, run.success.size(), run.followNum - run.success.size());
+
+        if (args.length >= 2 && !args[1].trim().isEmpty()) {
             run.send(args[1]);
         }
     }
 
-    /**
-     * 进行登录，获得 tbs ，签到的时候需要用到这个参数
-     * @author srcrs
-     * @Time 2020-10-31
-     */
-    public void getTbs(){
-        try{
+    /** 登录获取 tbs */
+    public void getTbs() {
+        try {
             JSONObject jsonObject = Request.get(TBS_URL);
-            if("1".equals(jsonObject.getString("is_login"))){
-                LOGGER.info("获取tbs成功");
+            if ("1".equals(jsonObject.getString("is_login"))) {
                 tbs = jsonObject.getString("tbs");
-            } else{
-                LOGGER.warn("获取tbs失败 -- " + jsonObject);
+                LOGGER.info("获取 tbs 成功");
+            } else {
+                LOGGER.warn("获取 tbs 失败 -- {}", jsonObject);
             }
-        } catch (Exception e){
-            LOGGER.error("获取tbs部分出现错误 -- " + e);
+        } catch (Exception e) {
+            LOGGER.error("获取 tbs 出错", e);
         }
     }
 
-    /**
-     * 获取用户所关注的贴吧列表
-     * @author srcrs
-     * @Time 2020-10-31
-     */
-    public void getFollow(){
-        try{
+    /** 获取用户所关注的贴吧列表 */
+    public void getFollow() {
+        try {
             JSONObject jsonObject = Request.get(LIKE_URL);
-            LOGGER.info("获取贴吧列表成功");
             JSONArray jsonArray = jsonObject.getJSONObject("data").getJSONArray("like_forum");
             followNum = jsonArray.size();
-            // 获取用户所有关注的贴吧
-            for (Object array : jsonArray) {
-                if("0".equals(((JSONObject) array).getString("is_sign"))){
-                    // 将为签到的贴吧加入到 follow 中，待签到
-                    follow.add(((JSONObject) array).getString("forum_name").replace("+","%2B"));
-                } else{
-                    // 将已经成功签到的贴吧，加入到 success
-                    success.add(((JSONObject) array).getString("forum_name"));
+            for (int i = 0; i < jsonArray.size(); i++) {
+                JSONObject item = jsonArray.getJSONObject(i);
+                String forumName = item.getString("forum_name");
+                if ("0".equals(item.getString("is_sign"))) {
+                    // 存储时对 + 转义，签到接口要求 kw 里 + 编码为 %2B
+                    follow.add(forumName.replace("+", "%2B"));
+                } else {
+                    success.add(forumName);
                 }
             }
-        } catch (Exception e){
-            LOGGER.error("获取贴吧列表部分出现错误 -- " + e);
+            LOGGER.info("获取贴吧列表成功，共 {} 个，待签到 {} 个", followNum, follow.size());
+        } catch (Exception e) {
+            LOGGER.error("获取贴吧列表出错", e);
         }
     }
 
-    /**
-     * 开始进行签到，每一轮性将所有未签到的贴吧进行签到，一共进行5轮，如果还未签到完就立即结束
-     * 一般一次只会有少数的贴吧未能完成签到，为了减少接口访问次数，每一轮签到完等待1分钟，如果在过程中所有贴吧签到完则结束。
-     * @author srcrs
-     * @Time 2020-10-31
-     */
-    public void runSign(){
-        // 当执行 5 轮所有贴吧还未签到成功就结束操作
-        Integer flag = 5;
-        try{
-            while(success.size()<followNum&&flag>0){
-                LOGGER.info("-----第 {} 轮签到开始-----", 5 - flag + 1);
-                LOGGER.info("还剩 {} 贴吧需要签到", followNum - success.size());
-                Iterator<String> iterator = follow.iterator();
-                while(iterator.hasNext()){
-                    String s = iterator.next();
-                    String rotation = s.replace("%2B","+");
-                    String body = "kw="+s+"&tbs="+tbs+"&sign="+ Encryption.enCodeMd5("kw="+rotation+"tbs="+tbs+"tiebaclient!!!");
+    /** 开始签到。最多重试 {@value #MAX_ROUNDS} 轮，每轮之间等待 {@value #ROUND_INTERVAL_MINUTES} 分钟。 */
+    public void runSign() {
+        int round = 0;
+        while (success.size() < followNum && round < MAX_ROUNDS) {
+            round++;
+            LOGGER.info("-----第 {} 轮签到开始-----", round);
+            LOGGER.info("还剩 {} 贴吧需要签到", followNum - success.size());
+
+            Iterator<String> iterator = follow.iterator();
+            while (iterator.hasNext()) {
+                String s = iterator.next();
+                String rotation = s.replace("%2B", "+");
+                String sign = Encryption.enCodeMd5(
+                        "kw=" + rotation + "tbs=" + tbs + "tiebaclient!!!");
+                String body = "kw=" + s + "&tbs=" + tbs + "&sign=" + sign;
+                try {
                     JSONObject post = Request.post(SIGN_URL, body);
-                    if("0".equals(post.getString("error_code"))){
+                    if ("0".equals(post.getString("error_code"))) {
                         iterator.remove();
                         success.add(rotation);
-                        LOGGER.info(rotation + ": " + "签到成功");
+                        LOGGER.info("{}: 签到成功", rotation);
                     } else {
-                        LOGGER.warn(rotation + ": " + "签到失败");
+                        LOGGER.warn("{}: 签到失败", rotation);
                     }
+                } catch (Exception e) {
+                    LOGGER.warn("{}: 签到异常", rotation, e);
                 }
-                if (success.size() != followNum){
-                    // 为防止短时间内多次请求接口，触发风控，设置每一轮签到完等待 5 分钟
-                    Thread.sleep(1000 * 60 * 5);
-                    /**
-                     * 重新获取 tbs
-                     * 尝试解决以前第 1 次签到失败，剩余 4 次循环都会失败的错误。
-                     */
-                    getTbs();
-                }
-                flag--;
             }
-        } catch (Exception e){
-            LOGGER.error("签到部分出现错误 -- " + e);
+
+            if (success.size() >= followNum) {
+                break;
+            }
+            try {
+                TimeUnit.MINUTES.sleep(ROUND_INTERVAL_MINUTES);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                LOGGER.warn("签到被中断，提前结束");
+                return;
+            }
+            // 重新获取 tbs，尝试解决「首轮失败后后续全部失败」的问题
+            getTbs();
         }
     }
 
     /**
-     * 发送运行结果到微信，通过 server 酱
-     * @param sckey
-     * @author srcrs
-     * @Time 2020-10-31
+     * 通过 Server 酱推送运行结果。
+     *
+     * @param sckey Server 酱的 SCKEY
      */
-    public void send(String sckey){
-        /** 将要推送的数据 */
-        String text = "总: "+ followNum + " - ";
-        text += "成功: " + success.size() + " 失败: " + (followNum - success.size());
-        String desp = "共 "+ followNum + " 贴吧\n\n";
-        desp += "成功: " + success.size() + " 失败: " + (followNum - success.size());
-        String body = "text="+text+"&desp="+"TiebaSignIn运行结果\n\n"+desp;
-        StringEntity entityBody = new StringEntity(body,"UTF-8");
-        HttpClient client = HttpClients.createDefault();
-        HttpPost httpPost = new HttpPost("https://sc.ftqq.com/"+sckey+".send");
-        httpPost.addHeader("Content-Type","application/x-www-form-urlencoded");
-        httpPost.setEntity(entityBody);
-        HttpResponse resp = null;
-        String respContent = null;
-        try{
-            resp = client.execute(httpPost);
-            HttpEntity entity=null;
-            if(resp.getStatusLine().getStatusCode()<400){
-                entity = resp.getEntity();
-            } else{
-                entity = resp.getEntity();
+    public void send(String sckey) {
+        String text = "总: " + followNum + " - 成功: " + success.size()
+                + " 失败: " + (followNum - success.size());
+        String desp = "共 " + followNum + " 贴吧\n\n"
+                + "成功: " + success.size() + " 失败: " + (followNum - success.size());
+
+        String body = "text=" + urlEncode(text)
+                + "&desp=" + urlEncode("TiebaSignIn运行结果\n\n" + desp);
+
+        String url = "https://sc.ftqq.com/" + sckey + ".send";
+        try (CloseableHttpClient client = HttpClients.createDefault()) {
+            HttpPost httpPost = new HttpPost(url);
+            httpPost.addHeader("Content-Type", "application/x-www-form-urlencoded");
+            httpPost.setEntity(new StringEntity(body, StandardCharsets.UTF_8));
+
+            HttpResponse resp = client.execute(httpPost);
+            int status = resp.getStatusLine().getStatusCode();
+            HttpEntity entity = resp.getEntity();
+            String respContent = entity == null ? ""
+                    : EntityUtils.toString(entity, StandardCharsets.UTF_8);
+            EntityUtils.consumeQuietly(entity);
+
+            if (status < 400) {
+                LOGGER.info("Server 酱推送正常: {}", respContent);
+            } else {
+                LOGGER.warn("Server 酱推送失败: status={}, body={}", status, respContent);
             }
-            respContent = EntityUtils.toString(entity, "UTF-8");
-            LOGGER.info("server酱推送正常");
-        } catch (Exception e){
-            LOGGER.error("server酱发送失败 -- " + e);
+        } catch (Exception e) {
+            LOGGER.error("Server 酱发送失败", e);
+        }
+    }
+
+    private static String urlEncode(String s) {
+        try {
+            return URLEncoder.encode(s, StandardCharsets.UTF_8.name());
+        } catch (Exception e) {
+            // UTF-8 不会 UnsupportedEncodingException
+            return s;
         }
     }
 }
