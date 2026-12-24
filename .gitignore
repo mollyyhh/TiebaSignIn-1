@@ -27,3 +27,23 @@
 
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
+
+git rm -r --cached .idea/ TIEBASIGNIN.iml run.txt 2>/dev/null
+
+# Maven
+target/
+dependency-reduced-pom.xml
+
+# IntelliJ IDEA
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+
+# 临时/调试文件
+run.txt
+
+# 系统
+.DS_Store
+Thumbs.db
